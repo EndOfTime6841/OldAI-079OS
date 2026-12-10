@@ -1,0 +1,116 @@
+name: piCore compatibility checks
+
+on:
+  push:
+    branches:
+      - compatibility-test
+  pull_request:
+    branches:
+      - compatibility-test
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  rootfs-and-shell:
+    name: Rootfs and shell checks
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+
+      - name: Install BusyBox shell checker
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes busybox
+
+      - name: Verify expected TinyCore boot files
+        shell: bash
+        run: |
+          set -euo pipefail
+          for path in init etc/init.d/rcS etc/os-release bin/079sh.c; do
+            test -f "$path" || {
+              echo "::error::Required compatibility input is missing: $path"
+              exit 1
+            }
+          done
+
+          grep -q '^ID=tinycore$' etc/os-release
+          grep -q '/sbin/init' init
+          grep -q '/etc/init.d/tc-config' etc/init.d/rcS
+          echo "TinyCore rootfs layout checks passed."
+
+      - name: Syntax-check POSIX shell scripts
+        shell: bash
+        run: |
+          set -euo pipefail
+          count=0
+          while IFS= read -r -d '' file; do
+            first_line="$(head -n 1 "$file" || true)"
+            case "$first_line" in
+              '#!/bin/sh'*|'#!/bin/ash'*|'#!/usr/bin/env sh')
+                busybox sh -n "$file"
+                count=$((count + 1))
+                ;;
+            esac
+          done < <(git ls-files -z)
+          echo "Validated $count shell scripts with BusyBox ash."
+
+  cross-compile-smoke:
+    name: Compile 079 shell for ${{ matrix.target }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: aarch64
+            package: gcc-aarch64-linux-gnu
+            compiler: aarch64-linux-gnu-gcc
+            readelf: aarch64-linux-gnu-readelf
+            expected_machine: AArch64
+          - target: armv7-hardfloat
+            package: gcc-arm-linux-gnueabihf
+            compiler: arm-linux-gnueabihf-gcc
+            readelf: arm-linux-gnueabihf-readelf
+            expected_machine: ARM
+          - target: armv6-softfloat
+            package: gcc-arm-linux-gnueabi
+            compiler: arm-linux-gnueabi-gcc
+            readelf: arm-linux-gnueabi-readelf
+            expected_machine: ARM
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+
+      - name: Install cross compiler
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes ${{ matrix.package }}
+
+      - name: Compile and verify ELF architecture
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p build/compatibility
+          ${{ matrix.compiler }} -std=c11 -Os -Wall -Wextra -Werror \
+            -static -o "build/compatibility/079sh-${{ matrix.target }}" bin/079sh.c
+
+          header="$("${{ matrix.readelf }}" -h "build/compatibility/079sh-${{ matrix.target }}")"
+          printf '%s\\n' "$header"
+          grep -q 'Class:.*ELF' <<< "$header"
+          grep -q 'Machine:.*${{ matrix.expected_machine }}' <<< "$header"
+
+          echo "079sh compiled successfully for ${{ matrix.target }}."
+
+      - name: Explain runtime compatibility boundary
+        if: matrix.target == 'aarch64'
+        run: |
+          {
+            echo "### Compatibility boundary"
+            echo ""
+            echo "These checks validate the tracked TinyCore boot layout, BusyBox-shell syntax, and cross-compilation of 079sh."
+            echo "They do **not** prove that a particular UTM guest kernel matches this rootfs."
+            echo "That final check requires guest-side `uname -m`, `uname -r`, and the actual kernel configuration/modules."
+            echo "No kernel image or kernel configuration is currently tracked in this repository."
+          } >> "$GITHUB_STEP_SUMMARY"
