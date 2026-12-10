@@ -69,16 +69,19 @@ jobs:
             compiler: aarch64-linux-gnu-gcc
             readelf: aarch64-linux-gnu-readelf
             expected_machine: AArch64
+            cflags: -march=armv8-a
           - target: armv7-hardfloat
             package: gcc-arm-linux-gnueabihf
             compiler: arm-linux-gnueabihf-gcc
             readelf: arm-linux-gnueabihf-readelf
             expected_machine: ARM
+            cflags: -march=armv7-a -mfloat-abi=hard
           - target: armv6-softfloat
             package: gcc-arm-linux-gnueabi
             compiler: arm-linux-gnueabi-gcc
             readelf: arm-linux-gnueabi-readelf
             expected_machine: ARM
+            cflags: -march=armv6 -mfloat-abi=soft
     steps:
       - name: Check out source
         uses: actions/checkout@v4
@@ -94,10 +97,10 @@ jobs:
           set -euo pipefail
           mkdir -p build/compatibility
           ${{ matrix.compiler }} -std=c11 -Os -Wall -Wextra -Werror \
-            -static -o "build/compatibility/079sh-${{ matrix.target }}" bin/079sh.c
+            ${{ matrix.cflags }} -static -o "build/compatibility/079sh-${{ matrix.target }}" bin/079sh.c
 
           header="$("${{ matrix.readelf }}" -h "build/compatibility/079sh-${{ matrix.target }}")"
-          printf '%s\\n' "$header"
+          printf '%s\n' "$header"
           grep -q 'Class:.*ELF' <<< "$header"
           grep -q 'Machine:.*${{ matrix.expected_machine }}' <<< "$header"
 
